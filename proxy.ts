@@ -71,6 +71,12 @@ export const config = {
     // Everything except Next's own assets and static files. The timer API is
     // included on purpose: iOS Shortcuts authenticate with a bearer token, and
     // its route handlers do their own check.
-    "/((?!_next/static|_next/image|favicon.ico|manifest.webmanifest|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
+    //
+    // /api/health is excluded here rather than listed as public below, because
+    // the body of this proxy is a getUser() round trip to Supabase. A liveness
+    // check that runs every few seconds must not make the container's health
+    // depend on the network between it and Supabase -- that is the one thing a
+    // restart cannot fix.
+    "/((?!_next/static|_next/image|api/health|favicon.ico|manifest.webmanifest|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico)$).*)",
   ],
 };

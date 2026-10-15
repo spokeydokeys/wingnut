@@ -1,0 +1,29 @@
+# What never belongs in the build context.
+#
+# Two reasons to care beyond image size. The first is that `COPY . .` in the
+# builder would otherwise drag in .env.local, and a NEXT_PUBLIC_* value in a
+# .env file BEATS the build ARG -- so a local file pointing at 127.0.0.1:54321
+# would silently produce a production image whose browser bundle talks to a
+# Supabase that only exists on this laptop. The second is /exports, which holds
+# real flight, billing and receipt data.
+
+node_modules
+.next
+.git
+.github
+exports
+deploy
+
+# Supplies the Supabase URL and key, and would override the build ARGs.
+.env
+.env.*
+!.env.example
+
+.claude
+.vscode
+*.tsbuildinfo
+npm-debug.log*
+Dockerfile
+.dockerignore
+README.md
+AGENTS.md
