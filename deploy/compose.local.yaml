@@ -1,0 +1,30 @@
+# Runs the real compose.yaml and the real Caddyfile on this laptop.
+#
+#   docker compose -f compose.yaml -f compose.local.yaml up -d
+#
+# This overrides only two things -- which image, and which ports -- so what is
+# under test is the actual production routing: that Caddy reaches each app
+# container by its service name, and that neither container is reachable except
+# through Caddy.
+#
+# ":8080" is a Caddy site address meaning "any hostname, port 8080, plain HTTP".
+# That is what makes the production Caddyfile testable without owning DNS for
+# the hostnames in it.
+
+services:
+  caddy:
+    ports: !override
+      - "8080:8080"
+      - "8081:8081"
+    environment:
+      WINGNUT_PROD_HOST: ":8080"
+      WINGNUT_DEMO_HOST: ":8081"
+      ACME_EMAIL: "nobody@example.test"
+
+  wingnut-prod:
+    image: wingnut:localtest
+    env_file: !reset []
+
+  wingnut-demo:
+    image: wingnut:localtest
+    env_file: !reset []

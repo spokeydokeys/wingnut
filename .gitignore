@@ -34,6 +34,12 @@ yarn-error.log*
 .env*
 !.env.example
 
+# Per-environment runtime config, filled in on the VPS. The rule above already
+# catches deploy/.env, but not deploy/wingnut-prod.env -- that does not begin
+# with ".env", and it holds the live Supabase URL and key for each site. The
+# .example files beside them are what belongs in the repo.
+deploy/*.env
+
 # database exports contain real flight, billing and receipt data
 /exports/
 

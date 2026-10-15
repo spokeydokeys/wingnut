@@ -1,0 +1,58 @@
+# The web tier, as it runs on the VPS.
+#
+#   cd /opt/wingnut/deploy && docker compose up -d
+#
+# Neither application container publishes a port. They are reachable only from
+# the `wingnut` network, which means the only way in from the internet is
+# through Caddy and therefore through TLS. Publishing 3000 "just for debugging"
+# would quietly put an unencrypted copy of the site on the public IP.
+#
+# The images are built by CI and pulled, never built here -- see the Dockerfile.
+# A 4GB VPS can run this comfortably but should not be asked to compile Next.
+name: wingnut
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
+      # HTTP/3. Caddy serves it by default and browsers will try it.
+      - "${CADDY_HTTPS_PORT:-443}:443/udp"
+    environment:
+      # `:?` means compose refuses to start rather than handing Caddy an empty
+      # site address, which it would accept and then serve nothing on.
+      WINGNUT_PROD_HOST: ${WINGNUT_PROD_HOST:?set it in deploy/.env}
+      WINGNUT_DEMO_HOST: ${WINGNUT_DEMO_HOST:?set it in deploy/.env}
+      ACME_EMAIL: ${ACME_EMAIL:?set it in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates and keys live here. Losing this volume is not fatal, but it
+      # does mean re-issuing every certificate, and Let's Encrypt rate-limits
+      # that to five per hostname per week.
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [wingnut]
+
+  wingnut-prod:
+    image: ${WINGNUT_PROD_IMAGE:?set it in deploy/.env}
+    restart: unless-stopped
+    env_file: [./wingnut-prod.env]
+    networks: [wingnut]
+
+  wingnut-demo:
+    image: ${WINGNUT_DEMO_IMAGE:?set it in deploy/.env}
+    restart: unless-stopped
+    env_file: [./wingnut-demo.env]
+    networks: [wingnut]
+
+volumes:
+  caddy-data:
+  caddy-config:
+
+networks:
+  wingnut:
+    # Named so the self-hosted Supabase stack in ./supabase can join it and be
+    # reached by Caddy without either compose file knowing about the other.
+    name: wingnut

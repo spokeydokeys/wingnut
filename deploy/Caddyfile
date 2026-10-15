@@ -1,0 +1,32 @@
+# The only thing on the VPS listening to the internet.
+#
+# Caddy gets a Let's Encrypt certificate for each hostname below on first
+# request and renews it on its own, which is the whole reason it is here rather
+# than nginx: nothing about TLS is a thing anybody has to remember to do.
+#
+# The hostnames come from the environment, not from this file. That is not
+# indirection for its own sake -- it is what lets the local test exercise this
+# exact file by setting the hosts to ":8080" and ":8081", which Caddy reads as
+# plain HTTP on those ports. A Caddyfile that is only ever run in production is
+# a Caddyfile nobody has tested.
+
+{
+	# Where Let's Encrypt sends expiry warnings if renewal ever stops working.
+	email {$ACME_EMAIL}
+}
+
+{$WINGNUT_PROD_HOST} {
+	encode zstd gzip
+	reverse_proxy wingnut-prod:3000
+}
+
+{$WINGNUT_DEMO_HOST} {
+	encode zstd gzip
+
+	# The demo is for showing people, not for Google. Keeping it out of search
+	# results also keeps a site full of fictional aircraft data from being
+	# mistaken for the real company.
+	header X-Robots-Tag "noindex, nofollow"
+
+	reverse_proxy wingnut-demo:3000
+}
