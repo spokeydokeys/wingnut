@@ -43,6 +43,13 @@ deploy/*.env
 # database exports contain real flight, billing and receipt data
 /exports/
 
+# Live state of the self-hosted Supabase stack: the Postgres data directory and
+# every uploaded receipt photo. The .sql files beside them ARE tracked -- they
+# are bind-mounted as files, and if they go missing Docker puts a directory
+# there instead and Postgres starts without them.
+/deploy/supabase/volumes/db/data/
+/deploy/supabase/volumes/storage/
+
 # agent-local settings
 .claude/settings.local.json
 

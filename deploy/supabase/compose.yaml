@@ -1,0 +1,225 @@
+# Self-hosted Supabase, stripped to what this app actually uses.
+#
+#   cd /opt/wingnut/deploy/supabase && docker compose up -d
+#
+# Derived from supabase/supabase docker/docker-compose.yml (fetched 20 Oct
+# 2026). Four services of the upstream twelve survive. Everything dropped is
+# listed below with the reason, because the next person to diff this against
+# upstream needs to know what was a decision and what was an oversight.
+#
+# DROPPED
+#   studio      the dashboard, a whole second Next.js app (~300 MB). Schema
+#               changes are SQL migrations in-repo, never dashboard clicks, so
+#               it would exist only to be an unauthenticated-by-default admin
+#               panel on a public IP. psql over `docker exec` does the job.
+#   meta        only exists to serve studio.
+#   realtime    an Elixir/BEAM service. The app subscribes to nothing -- there
+#               is not one `.channel(` in the codebase.
+#   functions   the Deno edge runtime. A founding decision of this project is
+#               that logic lives in Next.js route handlers, for portability.
+#   imgproxy    image transformation. `lib/image.ts` resizes on the phone before
+#               upload and `lib/storage.ts` reads with a plain createSignedUrl,
+#               so nothing ever asks for a transform.
+#   supavisor   the connection pooler, also Elixir/BEAM. One app server with a
+#               handful of connections does not need pooling -- and note that
+#               supavisor is the ONLY thing upstream that publishes 5432 to the
+#               host. Dropping it is what makes "never expose the database"
+#               true by construction rather than by remembering.
+#   api-gw      the Envoy gateway. Caddy is already terminating TLS in front of
+#               this and is already a proxy; two proxies in a row on a 2 GB box
+#               buys nothing. Its route table now lives in ../Caddyfile.
+#               See the note there -- that file is now load-bearing.
+#
+# On a 2 GB VPS this is roughly 700 MB resident instead of ~1.6 GB.
+#
+# Joins the external `wingnut` network created by ../compose.yaml, which is how
+# Caddy reaches these without either compose file importing the other. Start
+# the web tier first, or `docker network create wingnut`.
+name: supabase
+
+services:
+  supabase-db:
+    container_name: supabase-db
+    # NOT upstream's pin. docker.io/supabase/postgres:17.6.1.136 paired with
+    # gotrue v2.197.0 crash-loops on startup: that image creates auth.uid(),
+    # auth.role() and auth.email() owned by `postgres` and hands only the
+    # auth TABLES to supabase_auth_admin, so GoTrue's first migration fails
+    # with `must be owner of function uid` and never serves a request. This
+    # is the image the Supabase CLI uses locally, where the pair works.
+    # Verified 20 Oct 2026 by running both.
+    image: public.ecr.aws/supabase/postgres:17.11.0.004
+    restart: unless-stopped
+    # No `ports:`. Deliberately, permanently. The database is reachable only
+    # from the compose network. To get a psql prompt, use `docker exec`; to
+    # take a dump, `docker exec pg_dump`. Publishing 5432 "just for a moment"
+    # puts an internet-facing Postgres on the box.
+    volumes:
+      # Sets the passwords of the roles the base image already created. Without
+      # this, auth/rest/storage cannot log in at all.
+      - ./volumes/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:Z
+      - ./volumes/db/jwt.sql:/docker-entrypoint-initdb.d/init-scripts/99-jwt.sql:Z
+      # Upstream also mounts realtime.sql, logs.sql, pooler.sql and
+      # _supabase.sql here. All four exist only for services dropped above.
+      #
+      # These two are bind mounts to FILES. If a path above does not exist on
+      # the host, Docker silently creates a DIRECTORY there and Postgres starts
+      # without the script -- which looks like a mysterious password failure in
+      # auth, three containers away. Keep them in the repo.
+      - ./volumes/db/data:/var/lib/postgresql/data:Z
+      - db-config:/etc/postgresql-custom
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      PGPORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set it in deploy/supabase/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in deploy/supabase/.env}
+      PGDATABASE: ${POSTGRES_DB:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      JWT_EXP: ${JWT_EXPIRY:-3600}
+    command:
+      [
+        "postgres",
+        "-c", "config_file=/etc/postgresql/postgresql.conf",
+        # 2 GB box: the default assumes it owns the machine.
+        "-c", "shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}",
+        "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-60}",
+      ]
+    networks: [wingnut]
+
+  supabase-auth:
+    container_name: supabase-auth
+    image: supabase/gotrue:v2.197.0
+    restart: unless-stopped
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:9999/health"]
+      timeout: 5s
+      interval: 5s
+      retries: 3
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      # Must be the PUBLIC https URL, not the container name: it is the issuer
+      # baked into every token and the base of every emailed link.
+      API_EXTERNAL_URL: ${API_EXTERNAL_URL:?set it in deploy/supabase/.env}
+      GOTRUE_JWT_ISSUER: ${API_EXTERNAL_URL}
+
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@supabase-db:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-postgres}
+
+      GOTRUE_SITE_URL: ${SITE_URL:?set it in deploy/supabase/.env}
+      GOTRUE_URI_ALLOW_LIST: ${ADDITIONAL_REDIRECT_URLS:-}
+      # The roster is the source of truth and members are invited onto it, so
+      # open signup would let a stranger create an account with no member row.
+      GOTRUE_DISABLE_SIGNUP: ${DISABLE_SIGNUP:-true}
+
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: ${JWT_EXPIRY:-3600}
+      GOTRUE_JWT_SECRET: ${JWT_SECRET:?set it in deploy/supabase/.env}
+
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: ${ENABLE_EMAIL_SIGNUP:-true}
+      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
+      GOTRUE_EXTERNAL_PHONE_ENABLED: "false"
+      # Must stay false in production: true would let anyone sign in as any
+      # address without ever proving they can read the mailbox.
+      GOTRUE_MAILER_AUTOCONFIRM: ${ENABLE_EMAIL_AUTOCONFIRM:-false}
+
+      GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-}
+      GOTRUE_SMTP_HOST: ${SMTP_HOST:-}
+      GOTRUE_SMTP_PORT: ${SMTP_PORT:-587}
+      GOTRUE_SMTP_USER: ${SMTP_USER:-}
+      GOTRUE_SMTP_PASS: ${SMTP_PASS:-}
+      GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-Wingnut}
+      GOTRUE_MAILER_URLPATHS_INVITE: ${MAILER_URLPATHS_INVITE:-/auth/v1/verify}
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: ${MAILER_URLPATHS_CONFIRMATION:-/auth/v1/verify}
+      GOTRUE_MAILER_URLPATHS_RECOVERY: ${MAILER_URLPATHS_RECOVERY:-/auth/v1/verify}
+      GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: ${MAILER_URLPATHS_EMAIL_CHANGE:-/auth/v1/verify}
+    networks: [wingnut]
+
+  supabase-rest:
+    container_name: supabase-rest
+    image: postgrest/postgrest:v14.18
+    restart: unless-stopped
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "postgrest", "--ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 3
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@supabase-db:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-postgres}
+      PGRST_DB_SCHEMAS: ${PGRST_DB_SCHEMAS:-public,storage}
+      PGRST_DB_MAX_ROWS: ${PGRST_DB_MAX_ROWS:-1000}
+      PGRST_DB_EXTRA_SEARCH_PATH: ${PGRST_DB_EXTRA_SEARCH_PATH:-public}
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_ADMIN_SERVER_PORT: 3001
+      PGRST_ADMIN_SERVER_HOST: localhost
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+      PGRST_APP_SETTINGS_JWT_EXP: ${JWT_EXPIRY:-3600}
+    command: ["postgrest"]
+    networks: [wingnut]
+
+  supabase-storage:
+    container_name: supabase-storage
+    image: supabase/storage-api:v1.81.0
+    restart: unless-stopped
+    depends_on:
+      supabase-db:
+        condition: service_healthy
+      supabase-rest:
+        condition: service_started
+      # Upstream also waits on imgproxy here. Dropping a service without
+      # dropping its depends_on is the classic way to make nothing start.
+    healthcheck:
+      # 127.0.0.1, not localhost: storage binds IPv4 only, and in this image
+      # `localhost` resolves to ::1 first, so the check fails with "connection
+      # refused" against a server that is up and serving. Upstream dodges this
+      # by using the service name, which costs a DNS round trip per check.
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:5000/status"]
+      timeout: 5s
+      interval: 5s
+      retries: 3
+      start_period: 10s
+    environment:
+      ANON_KEY: ${ANON_KEY:?set it in deploy/supabase/.env}
+      SERVICE_KEY: ${SERVICE_ROLE_KEY:?set it in deploy/supabase/.env}
+      POSTGREST_URL: http://supabase-rest:3000
+      AUTH_JWT_SECRET: ${JWT_SECRET}
+      DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@supabase-db:${POSTGRES_PORT:-5432}/${POSTGRES_DB:-postgres}
+      STORAGE_PUBLIC_URL: ${API_EXTERNAL_URL}
+      REQUEST_ALLOW_X_FORWARDED_PATH: "true"
+      # Receipts are phone photos, resized client-side before upload.
+      FILE_SIZE_LIMIT: ${STORAGE_FILE_SIZE_LIMIT:-10485760}
+      STORAGE_BACKEND: file
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      GLOBAL_S3_BUCKET: ${GLOBAL_S3_BUCKET:-stub}
+      TENANT_ID: ${STORAGE_TENANT_ID:-wingnut}
+      REGION: ${REGION:-ca-west}
+      # No imgproxy, so this must be off. Left true, every transform request
+      # becomes a connection error to a host that does not exist.
+      ENABLE_IMAGE_TRANSFORMATION: "false"
+    volumes:
+      # The receipt images. This directory IS the storage backup -- it is not
+      # in the pg_dump, so an export that only dumps Postgres loses every photo.
+      - ./volumes/storage:/var/lib/storage:z
+    networks: [wingnut]
+
+volumes:
+  db-config:
+
+networks:
+  wingnut:
+    external: true
+    name: wingnut
