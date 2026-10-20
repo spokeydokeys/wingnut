@@ -1,0 +1,158 @@
+# Builds the container image for one site and pushes it to GHCR.
+#
+# Each branch maps to exactly one site, so there is no matrix here: a push to
+# `main` builds the demo image and a push to `release` builds production. That
+# mapping is the whole deployment model --
+#
+#   main     -> wingnutdemo.inboundaviation.ca  -> demo box
+#   release  -> wingnut.inboundaviation.ca      -> production box
+#
+# Two images from the same commit is not redundancy, it is a requirement. The
+# NEXT_PUBLIC_* values are compiled into the browser bundle (see the Dockerfile),
+# and the two sites point at different Supabase instances, so one image
+# physically cannot serve both.
+#
+# The VPSes only ever pull. Nothing is compiled on a 2 GB box.
+
+name: images
+
+on:
+  push:
+    branches: [main, release]
+  workflow_dispatch:
+
+# A second push while the first is still building would race to move the
+# `-latest` tag, and the loser could win.
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    # Refuses to run on any other branch. workflow_dispatch can be pointed at
+    # an arbitrary ref, and without this a feature branch would quietly
+    # overwrite demo-latest.
+    if: github.ref_name == 'main' || github.ref_name == 'release'
+
+    # Holds the three NEXT_PUBLIC_* values as *variables*, not secrets.
+    #
+    # None of them is secret -- the publishable key is sent to every browser by
+    # design, and RLS is what protects the data. More importantly, GitHub masks
+    # secrets in logs, which would make the one failure this repo documents most
+    # loudly (build-time and run-time values disagreeing, producing a sign-in
+    # that appears to work and then an empty screen) undiagnosable from a build
+    # log. A value you may need to compare should not be a value you cannot read.
+    environment: ${{ github.ref_name == 'release' && 'production' || 'demo' }}
+
+    env:
+      SITE: ${{ github.ref_name == 'release' && 'prod' || 'demo' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Fail before building rather than shipping a bundle containing the
+      # string "undefined". The Dockerfile checks this too; checking here as
+      # well turns "the build broke" into "the demo environment is missing a
+      # variable", which is a different morning.
+      - name: Check the environment is populated
+        run: |
+          for v in NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY NEXT_PUBLIC_SITE_URL; do
+            eval "value=\${$v}"
+            if [ -z "$value" ]; then
+              echo "::error::$v is not set as a variable on the '${{ github.ref_name == 'release' && 'production' || 'demo' }}' environment"
+              exit 1
+            fi
+          done
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+          NEXT_PUBLIC_SITE_URL: ${{ vars.NEXT_PUBLIC_SITE_URL }}
+
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          # The VPSes are x86. Being explicit stops a runner change from
+          # silently producing something they cannot run.
+          platforms: linux/amd64
+          push: true
+          # Both tags, every time. `-latest` is what compose follows by
+          # default; the immutable `-<sha>` tag is what makes "roll back" mean
+          # something -- put it in deploy/.env and restart.
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ env.SITE }}-latest
+            ghcr.io/${{ github.repository }}:${{ env.SITE }}-${{ github.sha }}
+          build-args: |
+            NEXT_PUBLIC_SUPABASE_URL=${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+            NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
+            NEXT_PUBLIC_SITE_URL=${{ vars.NEXT_PUBLIC_SITE_URL }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # The documented footgun of this repo, asserted instead of trusted.
+      #
+      # The bundler substitutes these values into a client chunk at build time.
+      # If the build args did not arrive, the build still SUCCEEDS and ships a
+      # bundle whose browser half talks to nothing. Proving the literal string
+      # is in .next/static is the only way to know the substitution happened.
+      - name: Prove the Supabase values reached the browser bundle
+        run: |
+          image="ghcr.io/${{ github.repository }}:${{ env.SITE }}-${{ github.sha }}"
+          docker run --rm "$image" sh -ec '
+            grep -rqF "$NEXT_PUBLIC_SUPABASE_URL" .next/static \
+              || { echo "Supabase URL is not in any client chunk"; exit 1; }
+            grep -rqF "$NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY" .next/static \
+              || { echo "publishable key is not in any client chunk"; exit 1; }
+            grep -rq "127.0.0.1:54321" .next/static \
+              && { echo "a local Supabase URL leaked into the bundle"; exit 1; }
+            echo "client bundle points at $NEXT_PUBLIC_SUPABASE_URL"
+          '
+
+      # Proves the image boots. /api/health deliberately does not touch the
+      # database, so this needs no Supabase and cannot be flaky for that reason.
+      - name: Prove the image starts and serves
+        run: |
+          image="ghcr.io/${{ github.repository }}:${{ env.SITE }}-${{ github.sha }}"
+          id=$(docker run -d -p 3000:3000 "$image")
+          for _ in $(seq 1 30); do
+            if [ "$(docker inspect -f '{{.State.Health.Status}}' "$id")" = healthy ]; then
+              code=$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/api/health)
+              docker rm -f "$id" >/dev/null
+              [ "$code" = 200 ] || { echo "health endpoint returned $code"; exit 1; }
+              echo "started and healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::container never became healthy"
+          docker logs "$id"
+          docker rm -f "$id" >/dev/null
+          exit 1
+
+      - name: Summary
+        run: |
+          {
+            echo "### \`${{ env.SITE }}\` image pushed"
+            echo
+            echo '```'
+            echo "ghcr.io/${{ github.repository }}:${{ env.SITE }}-${{ github.sha }}"
+            echo '```'
+            echo
+            echo "Deploy by setting \`WINGNUT_IMAGE\` in \`deploy/.env\` on the"
+            echo "${{ env.SITE }} box, then \`docker compose up -d wingnut\`."
+          } >> "$GITHUB_STEP_SUMMARY"
