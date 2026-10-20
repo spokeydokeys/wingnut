@@ -1,4 +1,5 @@
-# The only thing on the VPS listening to the internet.
+# The only thing on the VPS listening to the internet. Both boxes run this
+# exact file; only the hostnames in the environment differ.
 #
 # Caddy gets a Let's Encrypt certificate for each hostname below on first
 # request and renews it on its own, which is the whole reason it is here rather
@@ -15,18 +16,96 @@
 	email {$ACME_EMAIL}
 }
 
-{$WINGNUT_PROD_HOST} {
+# The app itself.
+{$WINGNUT_HOST} {
 	encode zstd gzip
-	reverse_proxy wingnut-prod:3000
+
+	# "all" on production, "noindex, nofollow" on the demo. The demo is for
+	# showing people, not for Google -- keeping it out of search results also
+	# keeps a site full of fictional aircraft data from being mistaken for the
+	# real company. Set in deploy/.env; defaults to noindex if unset.
+	header X-Robots-Tag "{$ROBOTS_TAG}"
+
+	reverse_proxy wingnut:3000
 }
 
-{$WINGNUT_DEMO_HOST} {
+# The Supabase API for this box: GoTrue, PostgREST and Storage.
+#
+# The browser talks to this hostname directly -- it is compiled into the client
+# bundle as NEXT_PUBLIC_SUPABASE_URL -- so it is as public as the app is, and
+# RLS is what stands behind it.
+#
+# This block IS the API gateway. Upstream Supabase puts Envoy here and gives it
+# a route table; since Caddy is already terminating TLS in front of it, running
+# a second proxy to do prefix rewriting would cost ~100 MB on a 2 GB box to
+# repeat work. The prefixes below are transcribed from upstream's
+# volumes/api/envoy/lds.template.yaml (20 Oct 2026) -- when bumping the
+# Supabase images, diff that file against this block.
+#
+# `handle_path` strips the matched prefix, which is the `prefix_rewrite: /` the
+# Envoy config does. `reverse_proxy /auth/v1/*` WITHOUT handle_path would pass
+# the prefix through and every request would 404.
+#
+# Routes upstream has that are deliberately absent: /realtime/v1, /functions/v1,
+# /pg (postgres-meta) and /graphql/v1 -- none of those services are deployed,
+# and /graphql is unused. Anything not matched below falls through to 404 here
+# rather than reaching a service, which is the right default for a public API.
+{$SUPABASE_HOST} {
 	encode zstd gzip
 
-	# The demo is for showing people, not for Google. Keeping it out of search
-	# results also keeps a site full of fictional aircraft data from being
-	# mistaken for the real company.
-	header X-Robots-Tag "noindex, nofollow"
+	# CORS, which the gateway used to do and the services do not do for
+	# themselves. Measured 20 Oct 2026 against the pinned images:
+	#   PostgREST  full preflight + headers
+	#   GoTrue     headers on real responses, but answers OPTIONS 204 with
+	#              NONE -- so every cross-origin sign-in fails at preflight
+	#   Storage    nothing at all, so no receipt could ever be uploaded
+	# The app is on a different hostname from this API, so every call the
+	# browser makes here is cross-origin and all of that matters.
+	#
+	# `>` REPLACES rather than appends. That is load-bearing: PostgREST sets
+	# its own Access-Control-Allow-Origin, and two of that header is not
+	# permissive, it is a browser error.
+	#
+	# Upstream Envoy answers `*`. This answers the one origin that should ever
+	# call it -- and `*` is in any case illegal alongside allow-credentials,
+	# which is the combination GoTrue emits on its own.
+	header {
+		>Access-Control-Allow-Origin "{$APP_ORIGIN}"
+		>Access-Control-Allow-Credentials "true"
+		>Access-Control-Expose-Headers "content-range, content-length, x-supabase-api-version"
+		+Vary "Origin"
 
-	reverse_proxy wingnut-demo:3000
+		# An API has nothing to index, and the sign-in and password-reset
+		# routes under /auth/v1 are exactly what should never turn up in a
+		# search result.
+		X-Robots-Tag "noindex, nofollow"
+	}
+
+	# Answer preflights here rather than forwarding them, so all three
+	# services behave the same way whatever each one does internally.
+	@preflight method OPTIONS
+	handle @preflight {
+		header {
+			Access-Control-Allow-Methods "GET, POST, PATCH, PUT, DELETE, OPTIONS, HEAD"
+			Access-Control-Allow-Headers "authorization, apikey, content-type, x-client-info, x-upsert, prefer, accept-profile, content-profile, range, if-match, if-none-match"
+			Access-Control-Max-Age "86400"
+		}
+		respond 204
+	}
+
+	handle_path /auth/v1/* {
+		reverse_proxy supabase-auth:9999
+	}
+
+	handle_path /rest/v1/* {
+		reverse_proxy supabase-rest:3000
+	}
+
+	handle_path /storage/v1/* {
+		reverse_proxy supabase-storage:5000
+	}
+
+	handle {
+		respond "not found" 404
+	}
 }

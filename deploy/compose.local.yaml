@@ -2,14 +2,32 @@
 #
 #   docker compose -f compose.yaml -f compose.local.yaml up -d
 #
-# This overrides only two things -- which image, and which ports -- so what is
-# under test is the actual production routing: that Caddy reaches each app
-# container by its service name, and that neither container is reachable except
-# through Caddy.
+# This overrides only which image, which ports, and what stands in for Supabase,
+# so what is under test is the actual production routing: that Caddy reaches the
+# app by its service name, that it reaches Kong on the shared network, and that
+# neither is reachable except through Caddy.
 #
 # ":8080" is a Caddy site address meaning "any hostname, port 8080, plain HTTP".
 # That is what makes the production Caddyfile testable without owning DNS for
 # the hostnames in it.
+#
+# Compose interpolates each file before merging them, so compose.yaml's `:?`
+# variables are still required here even though this file replaces every one of
+# them. Export placeholders first -- exported, not prefixed, or only the first
+# command in an && chain sees them:
+#
+#   export WINGNUT_HOST=unused SUPABASE_HOST=unused ACME_EMAIL=unused \
+#          WINGNUT_IMAGE=unused
+#
+# Two sites that both answer 200 prove nothing -- they could both be pointed at
+# the same upstream. Prove they are not by stopping one:
+#
+#   docker compose -f compose.yaml -f compose.local.yaml stop supabase-rest
+#   curl -s -o /dev/null -w '%{http_code}\n' localhost:8080            # still 307
+#   curl -s -o /dev/null -w '%{http_code}\n' localhost:8081/rest/v1/   # now 502
+#
+# 307 rather than 200 because with no real Supabase the app redirects to
+# sign-in. What matters is that it is unchanged, not what it is.
 
 services:
   caddy:
@@ -17,14 +35,24 @@ services:
       - "8080:8080"
       - "8081:8081"
     environment:
-      WINGNUT_PROD_HOST: ":8080"
-      WINGNUT_DEMO_HOST: ":8081"
+      WINGNUT_HOST: ":8080"
+      SUPABASE_HOST: ":8081"
+      APP_ORIGIN: "http://localhost:8080"
       ACME_EMAIL: "nobody@example.test"
+      ROBOTS_TAG: "noindex, nofollow"
 
-  wingnut-prod:
+  wingnut:
     image: wingnut:localtest
     env_file: !reset []
 
-  wingnut-demo:
-    image: wingnut:localtest
-    env_file: !reset []
+  # Stands in for PostgREST, so the second site has a real upstream without
+  # starting the whole database. The other two routes (/auth/v1, /storage/v1)
+  # have no stub and will 502 here -- that is expected.
+  #
+  # For the full thing, run the real stack alongside this one:
+  #   cd supabase && docker compose up -d
+  supabase-rest:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    command: caddy respond --listen :3000 --status 200 --body "stub supabase-rest"
+    networks: [wingnut]

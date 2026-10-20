@@ -1,14 +1,24 @@
-# The web tier, as it runs on the VPS.
+# The web tier, as it runs on a VPS. This same file runs on BOTH boxes.
 #
 #   cd /opt/wingnut/deploy && docker compose up -d
 #
-# Neither application container publishes a port. They are reachable only from
-# the `wingnut` network, which means the only way in from the internet is
-# through Caddy and therefore through TLS. Publishing 3000 "just for debugging"
-# would quietly put an unencrypted copy of the site on the public IP.
+# There is one box for production and one for the demo, each a 2 GB VPS running
+# its own full self-hosted Supabase next door in ./supabase. Nothing is shared
+# between them, which is the point: the demo is the same stack as production,
+# so a thing that works there works here, and a runaway demo cannot touch the
+# aeroplane's real billing records.
 #
-# The images are built by CI and pulled, never built here -- see the Dockerfile.
-# A 4GB VPS can run this comfortably but should not be asked to compile Next.
+# Nothing in this file says which box it is. The role is entirely in ./.env and
+# ./wingnut.env, so the two machines cannot drift apart in their plumbing --
+# only in their hostnames and which Supabase they point at.
+#
+# The app container publishes no port. It is reachable only from the `wingnut`
+# network, so the only way in from the internet is through Caddy and therefore
+# through TLS. Publishing 3000 "just for debugging" would quietly put an
+# unencrypted copy of the site on the public IP.
+#
+# Images are built by CI and pulled, never built here -- see the Dockerfile.
+# 2 GB is enough to RUN this; it is not enough to compile Next.
 name: wingnut
 
 services:
@@ -23,9 +33,16 @@ services:
     environment:
       # `:?` means compose refuses to start rather than handing Caddy an empty
       # site address, which it would accept and then serve nothing on.
-      WINGNUT_PROD_HOST: ${WINGNUT_PROD_HOST:?set it in deploy/.env}
-      WINGNUT_DEMO_HOST: ${WINGNUT_DEMO_HOST:?set it in deploy/.env}
+      WINGNUT_HOST: ${WINGNUT_HOST:?set it in deploy/.env}
+      SUPABASE_HOST: ${SUPABASE_HOST:?set it in deploy/.env}
       ACME_EMAIL: ${ACME_EMAIL:?set it in deploy/.env}
+      # Scheme + host, not just the host: it is sent verbatim as
+      # Access-Control-Allow-Origin, and an origin without a scheme matches
+      # nothing, so every browser call to Supabase would fail at preflight.
+      APP_ORIGIN: ${APP_ORIGIN:?set it in deploy/.env}
+      # Defaults to keeping the site out of search results. See .env.example --
+      # the fail-safe direction is for an unconfigured box to be invisible.
+      ROBOTS_TAG: ${ROBOTS_TAG:-noindex, nofollow}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       # Certificates and keys live here. Losing this volume is not fatal, but it
@@ -35,16 +52,19 @@ services:
       - caddy-config:/config
     networks: [wingnut]
 
-  wingnut-prod:
-    image: ${WINGNUT_PROD_IMAGE:?set it in deploy/.env}
+  wingnut:
+    image: ${WINGNUT_IMAGE:?set it in deploy/.env}
     restart: unless-stopped
-    env_file: [./wingnut-prod.env]
-    networks: [wingnut]
-
-  wingnut-demo:
-    image: ${WINGNUT_DEMO_IMAGE:?set it in deploy/.env}
-    restart: unless-stopped
-    env_file: [./wingnut-demo.env]
+    env_file: [./wingnut.env]
+    # A cap on the app, deliberately, and deliberately NOT on Postgres.
+    #
+    # On a 2 GB box the kernel's OOM killer eventually has to choose something,
+    # and left to itself it picks the biggest resident process, which may be the
+    # database. A limit here means Node hits the wall first and gets restarted by
+    # `restart: unless-stopped` -- the app recovers from that in seconds, which
+    # is the cheapest possible thing to lose. Raise it if the site starts
+    # restarting under normal use; that is the signal, not a reason to remove it.
+    mem_limit: ${WINGNUT_MEM_LIMIT:-512m}
     networks: [wingnut]
 
 volumes:
