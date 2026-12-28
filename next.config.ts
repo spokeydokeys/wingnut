@@ -11,6 +11,12 @@ const nextConfig: NextConfig = {
   // per-user, must-be-fresh data (a running flight timer, a balance owed), so
   // caching buys nothing and a stale figure would be actively misleading.
   cacheComponents: false,
+
+  // Upgrade reminders and `next upgrade --agent` only propose a move when the
+  // installed version has a published security advisory.
+  experimental: {
+    agentUpgrade: "security",
+  },
   turbopack: {
     rules: {
       "*.css": {
