@@ -1,5 +1,7 @@
 "use server";
 
+import { redirect } from "next/navigation";
+
 import { createClient } from "@/lib/supabase/server";
 
 export type LoginState = { error?: string; sentTo?: string };
@@ -36,4 +38,29 @@ export async function sendMagicLink(
   // Report success regardless of whether the address is on the roster, so this
   // form cannot be used to find out who the owners are.
   return { sentTo: email };
+}
+
+/**
+ * Hands the browser to Google by way of GoTrue. The PKCE code verifier that
+ * @supabase/ssr creates here is written as a cookie, which is what lets
+ * /auth/callback exchange the returned code for a session.
+ *
+ * As with the magic link, signing in with Google grants nothing on its own:
+ * access still requires a member row with the same email address.
+ */
+export async function signInWithGoogle() {
+  const supabase = await createClient();
+
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: "google",
+    options: {
+      redirectTo: `${process.env.NEXT_PUBLIC_SITE_URL}/auth/callback`,
+    },
+  });
+
+  if (error || !data.url) {
+    redirect("/login?error=oauth_failed");
+  }
+
+  redirect(data.url);
 }

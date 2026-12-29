@@ -116,9 +116,11 @@ services:
 
       GOTRUE_SITE_URL: ${SITE_URL:?set it in deploy/supabase/.env}
       GOTRUE_URI_ALLOW_LIST: ${ADDITIONAL_REDIRECT_URLS:-}
-      # The roster is the source of truth and members are invited onto it, so
-      # open signup would let a stranger create an account with no member row.
-      GOTRUE_DISABLE_SIGNUP: ${DISABLE_SIGNUP:-true}
+      # Signup has to be open: adding someone to the roster creates no auth
+      # user, so with it closed every first sign-in is refused. A stranger who
+      # signs up gets an auth user and nothing else -- access needs a member
+      # row with the same email (public.claim_member_identity()).
+      GOTRUE_DISABLE_SIGNUP: ${DISABLE_SIGNUP:-false}
 
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_AUD: authenticated
@@ -129,6 +131,10 @@ services:
       GOTRUE_EXTERNAL_EMAIL_ENABLED: ${ENABLE_EMAIL_SIGNUP:-true}
       GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
       GOTRUE_EXTERNAL_PHONE_ENABLED: "false"
+      GOTRUE_EXTERNAL_GOOGLE_ENABLED: "true"
+      GOTRUE_EXTERNAL_GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:?set it in deploy/supabase/.env}
+      GOTRUE_EXTERNAL_GOOGLE_SECRET: ${GOOGLE_CLIENT_SECRET:?set it in deploy/supabase/.env}
+      GOTRUE_EXTERNAL_GOOGLE_REDIRECT_URI: ${API_EXTERNAL_URL}/auth/v1/callback
       # Must stay false in production: true would let anyone sign in as any
       # address without ever proving they can read the mailbox.
       GOTRUE_MAILER_AUTOCONFIRM: ${ENABLE_EMAIL_AUTOCONFIRM:-false}
