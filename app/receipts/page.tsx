@@ -137,7 +137,7 @@ function ReceiptRow({ expense }: { expense: ExpenseWithNames }) {
             photo cannot be approved at all, so it is stuck until somebody goes
             back and adds one. That is worth seeing without opening it.
           */}
-          {!expense.receipt_key && " · no photo yet"}
+          {!expense.receipt_key && " · nothing attached yet"}
         </span>
       </span>
       <span className="numeric text-[15px]">

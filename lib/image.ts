@@ -9,6 +9,9 @@
  *
  * Browser-only: it draws on a canvas. Imported by the capture form, which is a
  * client component, and by nothing on the server.
+ *
+ * Anything that is not an image is returned untouched -- see the first line of
+ * the function.
  */
 
 /** What comes out, whatever went in. One format keeps the object keys simple. */
@@ -29,6 +32,13 @@ const OUTPUT_QUALITY = 0.82;
  * like something about a canvas.
  */
 export async function shrinkImage(file: File, maxEdge = 1600): Promise<Blob> {
+  // A PDF receipt (an emailed maintenance or insurance invoice) goes up as it
+  // came. Branching here rather than leaning on the catch below: createImageBitmap
+  // does reject on a PDF and the fallback would return the original anyway, but
+  // by accident -- the behaviour would be a property of an error path rather
+  // than something this function was asked to do.
+  if (!file.type.startsWith("image/")) return file;
+
   try {
     // `from-image` applies the EXIF rotation. Without it a photo taken in
     // portrait arrives on its side, which is how every receipt scanner that

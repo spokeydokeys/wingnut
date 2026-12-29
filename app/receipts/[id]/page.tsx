@@ -75,6 +75,7 @@ export default async function ReceiptDetail({
         <ReceiptPhoto
           expenseId={expense.id}
           url={photoUrl}
+          receiptKey={expense.receipt_key}
           canChange={locked === null}
         />
 

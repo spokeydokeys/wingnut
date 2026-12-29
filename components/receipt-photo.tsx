@@ -4,12 +4,13 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { attachReceipt, plannedReceiptKey } from "@/app/receipts/actions";
+import { ReceiptFileInput } from "@/components/receipt-file-input";
 import { shrinkImage } from "@/lib/image";
+import { receiptIsPdf, uploadReceipt } from "@/lib/storage";
 import { createClient } from "@/lib/supabase/browser";
-import { RECEIPT_MIME_TYPES, uploadReceipt } from "@/lib/storage";
 
 /**
- * The picture, and the way to put one there.
+ * The receipt itself, and the way to put one there.
  *
  * A client component for the same reason the capture form is one: the bytes go
  * from the browser to the bucket with the member's own JWT and never through a
@@ -21,14 +22,26 @@ import { RECEIPT_MIME_TYPES, uploadReceipt } from "@/lib/storage";
  * hour. On a successful upload this asks the server for a fresh render rather
  * than swapping in the local blob: the thing worth showing is the object that
  * is actually in the bucket under the key the row now points at.
+ *
+ * A PDF is shown as a link rather than inline. An <iframe> of a signed URL is
+ * refused outright by iOS Safari often enough that the only dependable thing
+ * to offer is a way to open it, and the viewer people actually want for an
+ * invoice is their own.
  */
 export function ReceiptPhoto({
   expenseId,
   url,
+  receiptKey,
   canChange,
 }: {
   expenseId: string;
   url: string | null;
+  /**
+   * The stored object key, which carries the extension. Passed in rather than
+   * sniffed out of `url`, where the signature's query string makes "does it
+   * end in .pdf" a question about the wrong part of the string.
+   */
+  receiptKey: string | null;
   /**
    * False once the receipt is agreed or its month is billed. The bucket's own
    * `receipt_replace_until_approved` policy is what enforces it; this only
@@ -68,7 +81,7 @@ export function ReceiptPhoto({
 
       router.refresh();
     } catch {
-      setError("The photo did not upload. Try again when you have signal.");
+      setError("That did not upload. Try again when you have signal.");
     } finally {
       setBusy(false);
     }
@@ -76,7 +89,21 @@ export function ReceiptPhoto({
 
   return (
     <div className="flex flex-none flex-col gap-1.5">
-      {url ? (
+      {url && receiptIsPdf(receiptKey) ? (
+        <a
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          className="flex h-28 flex-col items-center justify-center gap-1 rounded-[14px] border border-line bg-surface px-3.5 text-center"
+        >
+          <span className="text-[15px] font-semibold text-accent">
+            Open the PDF receipt
+          </span>
+          <span className="text-[13px] text-muted">
+            Opens in a new tab. The link is good for an hour.
+          </span>
+        </a>
+      ) : url ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={url}
@@ -86,31 +113,24 @@ export function ReceiptPhoto({
       ) : (
         <p className="flex h-28 items-center justify-center rounded-[14px] border border-dashed border-field px-3.5 text-center text-[15px] text-muted">
           {canChange
-            ? "No photo yet. It cannot be agreed to without one."
-            : // Not "no photo yet": an agreed receipt had one, or it could not
-              // have been agreed. Saying otherwise here would accuse somebody
-              // of approving a reimbursement with nothing behind it.
-              "No photo to show."}
+            ? "Nothing attached yet. It cannot be agreed to without one."
+            : // Not "nothing attached yet": an agreed receipt had something, or
+              // it could not have been agreed. Saying otherwise here would
+              // accuse somebody of approving a reimbursement with nothing
+              // behind it.
+              "Nothing to show."}
         </p>
       )}
 
       {canChange && (
-        <label className="flex flex-col gap-1.5">
-          <span className="field-label">
-            {url ? "Replace the photo" : "Add the photo"}
-          </span>
-          <input
-            type="file"
-            accept={RECEIPT_MIME_TYPES.join(",")}
-            capture="environment"
-            disabled={busy}
-            onChange={(event) => upload(event.target.files?.[0])}
-            className="text-[15px]"
-          />
-        </label>
+        <ReceiptFileInput
+          label={url ? "Replace the receipt" : "Attach the receipt"}
+          disabled={busy}
+          onPick={upload}
+        />
       )}
 
-      {busy && <p className="text-[13px] text-muted">Uploading the photo…</p>}
+      {busy && <p className="text-[13px] text-muted">Uploading the receipt…</p>}
 
       {error && (
         <p

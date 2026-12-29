@@ -167,13 +167,23 @@ export async function createExpense(form: FormData): Promise<Created | Failed> {
 
   revalidateReceipts();
 
-  // null when the browser is not sending a photo at all, which is allowed:
-  // approval is where the image becomes compulsory, not entry.
+  // null when the browser is not sending a file at all, which is allowed:
+  // approval is where the receipt becomes compulsory, not entry.
   const contentType = String(form.get("content_type") ?? "").trim();
-  return {
-    id: data.id,
-    objectKey: contentType === "" ? null : keyFor(data, contentType),
-  };
+  if (contentType === "") return { id: data.id, objectKey: null };
+
+  // Not left to throw. keyFor refuses a type the bucket does not take, and an
+  // exception here would be a 500 on a row that HAS been saved -- the browser
+  // would never learn the id. Returning a null key lands on the same screen as
+  // a failed upload, which is somewhere to go. Reachable without a crafted
+  // request: shrinkImage falls back to the original file when the canvas path
+  // fails, so an iPhone HEIC that the browser cannot decode arrives as
+  // image/heic.
+  try {
+    return { id: data.id, objectKey: keyFor(data, contentType) };
+  } catch {
+    return { id: data.id, objectKey: null };
+  }
 }
 
 /**
@@ -193,7 +203,7 @@ export async function attachReceipt(
   const supabase = await createClient();
   const { data } = await supabase
     .from("expense")
-    .select("id, company_id, spent_on")
+    .select("id, company_id, spent_on, receipt_key")
     .eq("id", expenseId)
     .maybeSingle();
   if (!data) return { error: "That receipt could not be found." };
@@ -202,7 +212,7 @@ export async function attachReceipt(
   try {
     objectKey = keyFor(data, contentType);
   } catch {
-    return { error: "A receipt has to be a photo." };
+    return { error: "A receipt has to be a photo or a PDF." };
   }
 
   const { error } = await supabase
@@ -210,6 +220,19 @@ export async function attachReceipt(
     .update({ receipt_key: objectKey })
     .eq("id", expenseId);
   if (error) return { error: error.message };
+
+  // Replacing a photo with a PDF changes the extension, and the key carries
+  // the extension -- so unlike a retake, which overwrites, this leaves the old
+  // object behind with nothing pointing at it. Only possible since receipts
+  // stopped being images only.
+  //
+  // After the update and never before it: the row must point at the object
+  // that is really there. A failure here is an orphaned file, which costs
+  // storage; a failure the other way round is a receipt with no evidence,
+  // which costs a reimbursement.
+  if (data.receipt_key && data.receipt_key !== objectKey) {
+    await deleteReceipt(supabase, data.receipt_key);
+  }
 
   revalidateReceipts();
   return null;
@@ -246,7 +269,7 @@ export async function plannedReceiptKey(
   try {
     return { objectKey: keyFor(data, contentType) };
   } catch {
-    return { error: "A receipt has to be a photo." };
+    return { error: "A receipt has to be a photo or a PDF." };
   }
 }
 

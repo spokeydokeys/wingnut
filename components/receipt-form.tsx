@@ -6,11 +6,12 @@ import { useState } from "react";
 
 import { attachReceipt, createExpense } from "@/app/receipts/actions";
 import { FIELD } from "@/components/field";
+import { ReceiptFileInput } from "@/components/receipt-file-input";
 import { VendorField } from "@/components/vendor-field";
 import type { Category } from "@/lib/expenses";
 import { shrinkImage } from "@/lib/image";
 import { createClient } from "@/lib/supabase/browser";
-import { RECEIPT_MIME_TYPES, uploadReceipt } from "@/lib/storage";
+import { receiptIsPdf, uploadReceipt } from "@/lib/storage";
 
 /**
  * Entering a receipt, photo and all.
@@ -44,6 +45,9 @@ export function ReceiptForm({
 
   const [photo, setPhoto] = useState<Blob | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
+  // Set instead of `preview` when a PDF was chosen: there is nothing to show,
+  // so the filename stands in for the picture.
+  const [pdfName, setPdfName] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Set when the row saved but its photo did not. The receipt exists, so this
@@ -55,9 +59,13 @@ export function ReceiptForm({
     setError(null);
     const blob = await shrinkImage(file);
     setPhoto(blob);
+    setPdfName(receiptIsPdf(blob.type) ? file.name : null);
     setPreview((old) => {
       if (old) URL.revokeObjectURL(old);
-      return URL.createObjectURL(blob);
+      // An object URL for a PDF would render as a broken image, and an
+      // <embed> of one inside a form on a phone is a scroll trap. The name is
+      // what confirms you picked the right file, which is all a preview is for.
+      return receiptIsPdf(blob.type) ? null : URL.createObjectURL(blob);
     });
   }
 
@@ -80,12 +88,12 @@ export function ReceiptForm({
     }
 
     if (photo && created.objectKey) {
-      setBusy("Uploading the photo…");
+      setBusy("Uploading the receipt…");
 
       // Caught, not left to escape: everything from here on is about the
-      // photo, the receipt itself is already saved, and an unhandled rejection
-      // would leave the button disabled on "Uploading the photo…" forever with
-      // no way to find out that the row went in.
+      // file, the receipt itself is already saved, and an unhandled rejection
+      // would leave the button disabled on "Uploading the receipt…" forever
+      // with no way to find out that the row went in.
       let uploaded = false;
       try {
         const put = await uploadReceipt(createClient(), created.objectKey, photo);
@@ -128,8 +136,7 @@ export function ReceiptForm({
     <form onSubmit={submit} className="flex flex-col gap-3.5">
       {flightId && <input type="hidden" name="flight_id" value={flightId} />}
 
-      <label className="flex flex-col gap-1.5">
-        <span className="field-label">Photo of the receipt</span>
+      <ReceiptFileInput label="The receipt" onPick={choosePhoto}>
         {preview ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
@@ -138,23 +145,11 @@ export function ReceiptForm({
             className="max-h-64 w-full rounded-[10px] border border-field object-contain"
           />
         ) : (
-          <span className="flex h-24 items-center justify-center rounded-[10px] border border-dashed border-field text-[15px] text-muted">
-            Take a photo, or carry on without one
+          <span className="flex h-24 items-center justify-center rounded-[10px] border border-dashed border-field px-3 text-center text-[15px] text-muted">
+            {pdfName ?? "Photograph it or attach a PDF, or carry on without one"}
           </span>
         )}
-        {/*
-          `capture` opens the camera rather than the gallery on a phone, which
-          is where a receipt is nearly always photographed. On a desktop it is
-          ignored and this is an ordinary file picker.
-        */}
-        <input
-          type="file"
-          accept={RECEIPT_MIME_TYPES.join(",")}
-          capture="environment"
-          onChange={(e) => choosePhoto(e.target.files?.[0])}
-          className="mt-1.5 text-[15px]"
-        />
-      </label>
+      </ReceiptFileInput>
 
       <label className="flex flex-col gap-1.5">
         <span className="field-label">Who paid</span>

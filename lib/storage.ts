@@ -1,5 +1,5 @@
 /**
- * Receipt images: the one place that knows where the bytes live.
+ * Receipt images and PDFs: the one place that knows where the bytes live.
  *
  * THIS IS THE SEAM. Data portability is a hard requirement for this project,
  * and object storage is the part of Supabase with no plain-Postgres equivalent
@@ -34,18 +34,40 @@ type Client = SupabaseClient<Database>;
 export const RECEIPT_BUCKET = "receipts";
 
 /**
- * What a phone camera produces and the detail screen can render.
+ * What a phone camera produces, plus the PDFs that arrive by email.
  *
  * Kept in step with the bucket's `allowed_mime_types`: this list is the polite
- * refusal, that one is the enforced one. No PDFs -- see the migration.
+ * refusal, that one is the enforced one (see
+ * `20261021030000_receipts_may_be_pdfs.sql`). Adding a type here alone gets a
+ * cheerful file picker and a rejection from storage.
  */
-export const RECEIPT_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"];
+export const RECEIPT_MIME_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "application/pdf",
+];
+
+/** Images only, for the control that opens a phone's camera. */
+export const RECEIPT_CAMERA_MIME_TYPES = RECEIPT_MIME_TYPES.filter((type) =>
+  type.startsWith("image/"),
+);
 
 /**
  * The bucket's own limit is 10 MB. Resizing to 1600px (SPEC.md 4.7) lands a
- * phone photo around 200-400 KB, so hitting this means the resize did not run.
+ * phone photo around 200-400 KB, so a photo hitting this means the resize did
+ * not run. A PDF is not resized at all, so for one this is the real limit.
  */
 export const RECEIPT_MAX_BYTES = 10 * 1024 * 1024;
+
+/** True for the object keys and content types that are not images. */
+export function receiptIsPdf(keyOrContentType: string | null): boolean {
+  if (!keyOrContentType) return false;
+  return (
+    keyOrContentType === "application/pdf" ||
+    keyOrContentType.toLowerCase().endsWith(".pdf")
+  );
+}
 
 /** How long a view URL lives. Long enough to look at, short enough to leak. */
 const RECEIPT_URL_TTL_SECONDS = 60 * 60;
@@ -54,6 +76,7 @@ const EXTENSION_BY_MIME: Record<string, string> = {
   "image/jpeg": "jpg",
   "image/png": "png",
   "image/webp": "webp",
+  "application/pdf": "pdf",
 };
 
 /**
@@ -103,7 +126,14 @@ export async function uploadReceipt(
   file: Blob,
 ): Promise<{ error: string | null }> {
   if (file.size > RECEIPT_MAX_BYTES) {
-    return { error: "That image is too large. Try again with a smaller photo." };
+    // A photo gets shrunk before it arrives here, so for one this means the
+    // resize did not run and retaking it is the fix. A PDF is never shrunk,
+    // so the advice has to be different.
+    return {
+      error: receiptIsPdf(file.type)
+        ? "That PDF is too large. The limit is 10 MB."
+        : "That image is too large. Try again with a smaller photo.",
+    };
   }
 
   const { error } = await supabase.storage
