@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { FlightRow } from "@/components/flight-row";
 import { MaintenanceRow } from "@/components/maintenance-row";
 import { NoteRow } from "@/components/note-row";
 import { SnagCard } from "@/components/snag-card";
@@ -13,7 +14,7 @@ import {
   getTachEstimate,
 } from "@/lib/aircraft";
 import { requireMember } from "@/lib/dal";
-import { getAircraft } from "@/lib/flights";
+import { countFlights, getAircraft, getFlightLog } from "@/lib/flights";
 
 // Due-soon and overdue are computed against today's date and the running tach
 // estimate, both of which move. Nothing here is cacheable.
@@ -52,7 +53,7 @@ export default async function Aircraft() {
     );
   }
 
-  const [snags, maintenance, tachNow, notes, noteCount, retiredCount] =
+  const [snags, maintenance, tachNow, notes, noteCount, retiredCount, flights, flightCount] =
     await Promise.all([
       getLiveSnags(aircraft.id),
       getMaintenance(aircraft.id),
@@ -66,6 +67,10 @@ export default async function Aircraft() {
       getAircraftNotes(aircraft.id, 5),
       countAircraftNotes(aircraft.id),
       isAdmin ? countRetiredMaintenance(aircraft.id) : Promise.resolve(0),
+      // Three: the flight just landed and the couple before it, which is what
+      // "did I fill in the journey log?" needs. The rest is on /aircraft/flights.
+      getFlightLog(3),
+      countFlights(),
     ]);
 
   const open = snags.filter((snag) => snag.status === "open").length;
@@ -152,6 +157,42 @@ export default async function Aircraft() {
                 )}
               </div>
             )}
+          </div>
+        )}
+
+        {/*
+          Below Maintenance: a record, not a to-do -- except for a draft, which
+          shows its chip here so an unsaved flight is never more than one tap
+          from Confirm. The same rule as the Log below: a few rows, an honest
+          count, and a permanent way into the whole list.
+        */}
+        <h2 className="field-label mt-1.5 px-0.5">
+          Flights{flightCount > 0 && ` · ${flightCount}`}
+        </h2>
+
+        {flights.length === 0 ? (
+          <p className="flex-none rounded-[14px] border border-line bg-surface px-3.5 py-3 text-[15px] text-muted">
+            No flights yet. Start the timer from Home and they appear here.
+          </p>
+        ) : (
+          <div className="flex-none divide-y divide-hairline rounded-[14px] border border-line bg-surface px-3.5">
+            {flights.map((flight) => (
+              <FlightRow
+                key={flight.id}
+                flight={flight}
+                memberId={member.id}
+                isAdmin={isAdmin}
+              />
+            ))}
+            <Link
+              href="/aircraft/flights"
+              className="flex min-h-11 items-center justify-between py-3 text-[15px] font-semibold text-accent"
+            >
+              See every flight
+              {flightCount > flights.length && (
+                <span className="text-muted">{flightCount - flights.length} older</span>
+              )}
+            </Link>
           </div>
         )}
 

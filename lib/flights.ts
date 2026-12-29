@@ -2,6 +2,7 @@ import "server-only";
 
 import { cache } from "react";
 
+import { airTimeMs, type Stretch } from "./air-time";
 import { createClient } from "./supabase/server";
 import type { Database } from "./database.types";
 
@@ -87,6 +88,65 @@ export async function getAirborne(flightId: string): Promise<Airborne[]> {
     .eq("flight_id", flightId)
     .order("up_at");
   return data ?? [];
+}
+
+/**
+ * One line of the flight log: the flight, who flew it, and its air time.
+ *
+ * Air time is summed here, server-side, from the airborne stretches, so a
+ * list of fifty flights is two queries rather than fifty-one.
+ */
+export type FlightLogEntry = Flight & {
+  pilot: { full_name: string } | null;
+  airMs: number | null;
+  landings: number;
+};
+
+/**
+ * Flights, newest first. All of them: `flight_select_members` makes the log
+ * shared, so a co-owner sees every flight, drafts included.
+ */
+export async function getFlightLog(limit?: number): Promise<FlightLogEntry[]> {
+  const supabase = await createClient();
+  let query = supabase
+    .from("flight")
+    .select("*, pilot:member!flight_pilot_member_id_fkey(full_name)")
+    .order("start_at", { ascending: false });
+  if (limit !== undefined) query = query.limit(limit);
+
+  const { data: flights } = await query;
+  if (!flights || flights.length === 0) return [];
+
+  const { data: stretches } = await supabase
+    .from("flight_airborne")
+    .select("flight_id, up_at, down_at")
+    .in(
+      "flight_id",
+      flights.map((flight) => flight.id),
+    );
+
+  const byFlight = new Map<string, Stretch[]>();
+  for (const stretch of stretches ?? []) {
+    byFlight.set(stretch.flight_id, [...(byFlight.get(stretch.flight_id) ?? []), stretch]);
+  }
+
+  return flights.map((flight) => {
+    const airborne = byFlight.get(flight.id) ?? [];
+    return {
+      ...flight,
+      // Null rather than zero when nothing was tapped: "no air time recorded"
+      // and "0:00 in the air" are different things to copy into a logbook.
+      airMs: airborne.length === 0 ? null : airTimeMs(airborne),
+      landings: airborne.filter((stretch) => stretch.down_at !== null).length,
+    };
+  });
+}
+
+/** How many flights there are, for the "Flights · 23" heading. */
+export async function countFlights(): Promise<number> {
+  const supabase = await createClient();
+  const { count } = await supabase.from("flight").select("id", { count: "exact", head: true });
+  return count ?? 0;
 }
 
 /** What the caller owes. Positive means they owe; see the ledger migration. */
