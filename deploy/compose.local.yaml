@@ -2,10 +2,14 @@
 #
 #   docker compose -f compose.yaml -f compose.local.yaml up -d
 #
+# To actually click around the app rather than test the routing, use
+# ./try-local.sh instead -- it builds the image and fills in wingnut.env so the
+# build-time and runtime copies of the NEXT_PUBLIC_ values cannot disagree.
+#
 # This overrides only which image, which ports, and what stands in for Supabase,
 # so what is under test is the actual production routing: that Caddy reaches the
-# app by its service name, that it reaches Kong on the shared network, and that
-# neither is reachable except through Caddy.
+# app by its service name, that it reaches the Supabase services on that
+# network, and that neither is reachable except through Caddy.
 #
 # ":8080" is a Caddy site address meaning "any hostname, port 8080, plain HTTP".
 # That is what makes the production Caddyfile testable without owning DNS for
@@ -29,21 +33,35 @@
 # 307 rather than 200 because with no real Supabase the app redirects to
 # sign-in. What matters is that it is unchanged, not what it is.
 
+# LOCAL_APP_PORT exists because of the sign-in flow. The CLI's GoTrue only
+# honours a redirect_to that its config.toml allows, and supabase/config.toml
+# allows exactly http://127.0.0.1:3000 -- anything else is silently DROPPED and
+# replaced with site_url, so the emailed link lands on port 3000 whatever the
+# app passes. try-local.sh therefore serves the app on 3000 so the link works.
+# A routing-only test does not sign in and keeps the 8080 default, which leaves
+# `next dev` free.
+
 services:
   caddy:
     ports: !override
-      - "8080:8080"
+      - "${LOCAL_APP_PORT:-8080}:${LOCAL_APP_PORT:-8080}"
       - "8081:8081"
     environment:
-      WINGNUT_HOST: ":8080"
+      WINGNUT_HOST: ":${LOCAL_APP_PORT:-8080}"
       SUPABASE_HOST: ":8081"
-      APP_ORIGIN: "http://localhost:8080"
+      APP_ORIGIN: "http://127.0.0.1:${LOCAL_APP_PORT:-8080}"
       ACME_EMAIL: "nobody@example.test"
       ROBOTS_TAG: "noindex, nofollow"
 
   wingnut:
     image: wingnut:localtest
-    env_file: !reset []
+
+    # Replaced rather than reset: absent, the app still boots and redirects to
+    # sign-in, which is all the routing test needs. try-local.sh writes it when
+    # you want a working app. Gitignored by deploy/*.env.
+    env_file: !override
+      - path: ./wingnut.env
+        required: false
 
   # Stands in for PostgREST, so the second site has a real upstream without
   # starting the whole database. The other two routes (/auth/v1, /storage/v1)
