@@ -3,25 +3,7 @@ export type Json = string | number | boolean | null | { [key: string]: Json | un
 
 export type Database = {
   
-  "graphql_public": {
-          Tables: {
-            [_ in never]: never
-          }
-          Views: {
-            [_ in never]: never
-          }
-          Functions: {
-            "graphql":
-{ Args: { "extensions"?: Json,"operationName"?: string,"query"?: string,"variables"?: Json }; Returns: Json
-                           }
-          }
-          Enums: {
-            [_ in never]: never
-          }
-          CompositeTypes: {
-            [_ in never]: never
-          }
-        },"public": {
+  "public": {
           Tables: {
             "aircraft": {
                   Row: {
@@ -284,6 +266,32 @@ isOneToOne: false
       columns: ["pilot_member_id"]
 isOneToOne: false
       referencedRelation: "member"
+      referencedColumns: ["id"]
+    }
+                  ]
+                },"flight_airborne": {
+                  Row: {
+                    "created_at": string,"down_at": string | null,"flight_id": string,"id": string,"up_at": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "created_at"?: string,"down_at"?: string | null,"flight_id": string,"id"?: string,"up_at"?: string
+                  }
+                  Update: {
+                    "created_at"?: string,"down_at"?: string | null,"flight_id"?: string,"id"?: string,"up_at"?: string
+                  }
+                  Relationships: [
+                    {
+      foreignKeyName: "flight_airborne_flight_id_fkey"
+      columns: ["flight_id"]
+isOneToOne: false
+      referencedRelation: "flight"
+      referencedColumns: ["id"]
+    },{
+      foreignKeyName: "flight_airborne_flight_id_fkey"
+      columns: ["flight_id"]
+isOneToOne: false
+      referencedRelation: "flight_running"
       referencedColumns: ["id"]
     }
                   ]
@@ -904,6 +912,12 @@ isOneToOne: false
               "gl_account_code": string,"kind": Database["public"]['Enums']["ledger_entry_kind"],"monthly_amount": number,"name": string,"tax_treatment": Database["public"]['Enums']["tax_treatment"]
             }[]
                            },
+"flight_set_airborne":
+{ Args: { "p_flight_id": string,"p_stretches": Json }; Returns: undefined
+                           },
+"flight_wheels_down":
+{ Args: { "p_flight_id": string }; Returns: boolean
+                           },
 "invoice_total":
 { Args: { "p_invoice_id": string }; Returns: number
                            },
@@ -1181,11 +1195,7 @@ export type CompositeTypes<
   : never
 
 export const Constants = {
-  "graphql_public": {
-          Enums: {
-            
-          }
-        },"public": {
+  "public": {
           Enums: {
             "billing_basis": ["flight_time", "tach"],"expense_approval_rule": ["any_other_owner", "admin_only"],"expense_charge_to": ["pool", "reserve"],"expense_payer": ["company", "member"],"expense_status": ["recorded", "submitted", "approved", "rejected"],"fix_source": ["gps", "manual"],"fix_which": ["start", "end"],"fixed_cost_split": ["ownership_shares", "equal", "hours_flown"],"flight_status": ["draft", "confirmed", "billed"],"gl_account_type": ["asset", "liability", "equity", "revenue", "expense"],"hour_rounding": ["round_up_tenth", "nearest_tenth", "exact"],"invoice_status": ["draft", "issued", "settled", "void"],"ledger_entry_kind": ["flight_charge", "hangarage", "insurance", "expense_credit", "payment", "payout", "adjustment"],"maintenance_basis": ["tach", "calendar"],"maintenance_kind": ["life_limit", "recurring_inspection", "recurring_task"],"member_role": ["pilot", "admin"],"place_kind": ["airport", "water_aerodrome", "heliport", "bay", "lake", "dock", "other"],"place_source": ["ourairports", "osm", "bcgnis", "saved"],"rate_component_kind": ["fuel", "reserve", "operating"],"snag_status": ["open", "watch", "cleared"],"tach_reading_source": ["manual", "flight"],"task_recurrence": ["month_close", "interval_days"],"task_status": ["open", "done", "cancelled"],"tax_treatment": ["taxable", "zero_rated", "exempt", "out_of_scope"]
           }

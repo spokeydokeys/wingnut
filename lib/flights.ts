@@ -8,6 +8,7 @@ import type { Database } from "./database.types";
 export type Flight = Database["public"]["Tables"]["flight"]["Row"];
 export type Aircraft = Database["public"]["Tables"]["aircraft"]["Row"];
 export type FlightFix = Database["public"]["Tables"]["flight_fix"]["Row"];
+export type Airborne = Database["public"]["Tables"]["flight_airborne"]["Row"];
 
 /**
  * Reads for the flight screens.
@@ -72,6 +73,20 @@ export async function getFlightFixes(
   const fixes: Partial<Record<"start" | "end", FlightFix>> = {};
   for (const fix of data ?? []) fixes[fix.which] = fix;
   return fixes;
+}
+
+/**
+ * A flight's wheels-up-to-wheels-down stretches, in the order flown. The last
+ * one has no down_at while the aeroplane is in the air.
+ */
+export async function getAirborne(flightId: string): Promise<Airborne[]> {
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("flight_airborne")
+    .select("*")
+    .eq("flight_id", flightId)
+    .order("up_at");
+  return data ?? [];
 }
 
 /** What the caller owes. Positive means they owe; see the ledger migration. */

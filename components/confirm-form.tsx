@@ -5,7 +5,32 @@ import { useState, useTransition } from "react";
 import { cancelFlight, saveFlight } from "@/app/flight/actions";
 import { FIELD } from "@/components/field";
 import { formatDuration, formatHours, nearestTenth, roundUpTenth } from "@/lib/format";
-import { fromInputValue, toInputValue } from "@/lib/time";
+import { formatClock, fromInputValue, toInputValue } from "@/lib/time";
+
+/**
+ * One airborne stretch as the two datetime-local strings being edited, plus
+ * the exact instants they started from (see `readTime`).
+ */
+type StretchInput = {
+  key: number;
+  up: string;
+  down: string;
+  upIso: string | null;
+  downIso: string | null;
+};
+
+/**
+ * What an input means. A datetime-local input holds whole minutes, so reading
+ * every field back from its text would round each untouched time down to the
+ * minute -- and a tapped wheels up and wheels down a few seconds apart would
+ * become equal and refuse to save. So an input still showing the minute it was
+ * filled with means the exact instant it was filled from; only a time the
+ * pilot actually changed is read from the text.
+ */
+function readTime(value: string, iso: string | null): Date | null {
+  if (iso !== null && value === toInputValue(iso)) return new Date(iso);
+  return fromInputValue(value);
+}
 
 /**
  * The editable half of the Confirm screen.
@@ -32,6 +57,7 @@ export function ConfirmForm({
   journeyText,
   derivedJourney,
   canChangePilot,
+  airborne,
 }: {
   flightId: string;
   startAt: string;
@@ -49,6 +75,11 @@ export function ConfirmForm({
    */
   derivedJourney: string | null;
   canChangePilot: boolean;
+  /**
+   * What was tapped in flight. All closed by now: stopping the timer lands
+   * any stretch left open (`flight_close_airborne`).
+   */
+  airborne: { up_at: string; down_at: string | null }[];
 }) {
   const [start, setStart] = useState(() => toInputValue(startAt));
   const [end, setEnd] = useState(() => toInputValue(endAt));
@@ -57,15 +88,63 @@ export function ConfirmForm({
   const [note, setNote] = useState(notes);
   const [journey, setJourney] = useState(journeyText);
   const [fuel, setFuel] = useState(false);
+  const [stretches, setStretches] = useState<StretchInput[]>(() =>
+    airborne.map((stretch, index) => ({
+      key: index,
+      up: toInputValue(stretch.up_at),
+      down: toInputValue(stretch.down_at ?? endAt),
+      upIso: stretch.up_at,
+      downIso: stretch.down_at ?? endAt,
+    })),
+  );
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
-  const startDate = fromInputValue(start);
-  const endDate = fromInputValue(end);
+  const startDate = readTime(start, startAt);
+  const endDate = readTime(end, endAt);
   const durationMs =
     startDate && endDate ? endDate.valueOf() - startDate.valueOf() : null;
-  const valid = durationMs !== null && durationMs > 0;
+  const parsed = stretches.map((stretch) => ({
+    up: readTime(stretch.up, stretch.upIso),
+    down: readTime(stretch.down, stretch.downIso),
+  }));
+  const airValid = parsed.every(({ up, down }) => up && down && down > up);
+  const valid = durationMs !== null && durationMs > 0 && airValid;
+
+  // Why Save is greyed out. A disabled button with no reason is a dead end.
+  const badLeg = parsed.findIndex(({ up, down }) => !up || !down || down <= up);
+  const blocker =
+    !startDate || !endDate
+      ? "Fill in both the start and end times."
+      : durationMs! <= 0
+        ? "The end time has to be after the start time."
+        : badLeg !== -1
+          ? `${stretches.length === 1 ? "Airborne" : `Airborne, leg ${badLeg + 1}`}: wheels down has to be after wheels up.`
+          : null;
   const hours = valid ? durationMs / 3_600_000 : null;
+  const airMs = airValid
+    ? parsed.reduce((sum, { up, down }) => sum + (down!.valueOf() - up!.valueOf()), 0)
+    : null;
+
+  const updateStretch = (key: number, field: "up" | "down", value: string) =>
+    setStretches((current) =>
+      current.map((stretch) => (stretch.key === key ? { ...stretch, [field]: value } : stretch)),
+    );
+
+  // A takeoff nobody tapped. It starts where the last one landed (or at the
+  // start of the flight) and runs to the end, so the pilot only has to pull
+  // the two ends in rather than type both from nothing.
+  const addStretch = () =>
+    setStretches((current) => [
+      ...current,
+      {
+        key: Math.max(-1, ...current.map((stretch) => stretch.key)) + 1,
+        up: current.at(-1)?.down ?? start,
+        down: end,
+        upIso: current.length > 0 ? current.at(-1)!.downIso : startAt,
+        downIso: endAt,
+      },
+    ]);
 
   const submit = () => {
     setError(null);
@@ -79,6 +158,10 @@ export function ConfirmForm({
         notes: note,
         journeyText: journey,
         boughtFuel: fuel,
+        airborne: parsed.map(({ up, down }) => ({
+          upAt: up!.toISOString(),
+          downAt: down!.toISOString(),
+        })),
       });
       // On success the action redirects and never returns, so anything here is
       // a refusal worth putting in front of the pilot.
@@ -148,6 +231,100 @@ export function ConfirmForm({
       <p className="-mt-1.5 text-[13px] text-muted">
         Forgot to stop the clock? Set the real end time.
       </p>
+
+      {/*
+        The two figures the paper journey log asks for, side by side, so filling
+        it in is copying across rather than working anything out. Hours are to
+        the nearest tenth: like the tach estimate, these are time in service,
+        not a charge.
+      */}
+      <div className="rounded-xl border border-ink bg-surface px-3.5 py-3">
+        <div className="field-label mb-1.5">For the journey log</div>
+        <div className="flex">
+          <div className="flex-1">
+            <div className="text-[13px] text-muted">Flight time</div>
+            <div className="numeric text-[28px]">
+              {hours === null ? "–:––" : formatDuration(durationMs!)}
+            </div>
+            <div className="text-[13px] text-muted">
+              {hours === null
+                ? "Check the times"
+                : `${formatHours(nearestTenth(hours))} · ${formatClock(startDate!.toISOString())}–${formatClock(endDate!.toISOString())}`}
+            </div>
+          </div>
+          <div className="mx-3.5 w-px bg-line" />
+          <div className="flex-1">
+            <div className="text-[13px] text-muted">Air time</div>
+            <div className="numeric text-[28px]">
+              {stretches.length === 0 ? "–:––" : airMs === null ? "–:––" : formatDuration(airMs)}
+            </div>
+            <div className="text-[13px] text-muted">
+              {stretches.length === 0
+                ? "No wheels up tapped"
+                : airMs === null
+                  ? "Check the times"
+                  : `${formatHours(nearestTenth(airMs / 3_600_000))} · ${stretches.length} ${
+                      stretches.length === 1 ? "landing" : "landings"
+                    }`}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-3">
+        {stretches.map((stretch, index) => (
+          <fieldset
+            key={stretch.key}
+            className="flex flex-col gap-3 rounded-xl border border-line bg-surface px-3.5 py-3"
+          >
+            <div className="flex items-center justify-between">
+              <legend className="field-label">
+                {stretches.length === 1 ? "Airborne" : `Airborne, leg ${index + 1}`}
+              </legend>
+              <button
+                type="button"
+                onClick={() =>
+                  setStretches((current) => current.filter((s) => s.key !== stretch.key))
+                }
+                className="-mr-2 flex min-h-11 items-center px-2 text-[15px] font-medium underline"
+              >
+                Remove
+              </button>
+            </div>
+            <div>
+              <label htmlFor={`up-${stretch.key}`} className="field-label mb-1.5 block">
+                Wheels up
+              </label>
+              <input
+                id={`up-${stretch.key}`}
+                type="datetime-local"
+                value={stretch.up}
+                onChange={(event) => updateStretch(stretch.key, "up", event.target.value)}
+                className={`${FIELD} numeric`}
+              />
+            </div>
+            <div>
+              <label htmlFor={`down-${stretch.key}`} className="field-label mb-1.5 block">
+                Wheels down
+              </label>
+              <input
+                id={`down-${stretch.key}`}
+                type="datetime-local"
+                value={stretch.down}
+                onChange={(event) => updateStretch(stretch.key, "down", event.target.value)}
+                className={`${FIELD} numeric`}
+              />
+            </div>
+          </fieldset>
+        ))}
+        <button
+          type="button"
+          onClick={addStretch}
+          className="flex min-h-11 items-center justify-center rounded-xl border border-line bg-surface text-[15px] font-medium"
+        >
+          {stretches.length === 0 ? "+ Add wheels up and down" : "+ Add another takeoff"}
+        </button>
+      </div>
 
       <div className="flex rounded-xl border border-ink bg-surface px-3.5 py-3">
         <div className="flex-1">
@@ -243,6 +420,12 @@ export function ConfirmForm({
           </span>
         </span>
       </label>
+
+      {blocker && (
+        <p className="rounded-[10px] border border-caution-line bg-caution px-3 py-2.5 text-[13px] font-medium text-caution-text">
+          {blocker}
+        </p>
+      )}
 
       {error && (
         <p

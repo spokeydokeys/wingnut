@@ -5,7 +5,13 @@ import { Chip } from "@/components/chip";
 import { ConfirmForm } from "@/components/confirm-form";
 import { FixCard } from "@/components/fix-card";
 import { requireMember } from "@/lib/dal";
-import { getAircraft, getFlight, getFlightFixes, getPilotChoices } from "@/lib/flights";
+import {
+  getAircraft,
+  getAirborne,
+  getFlight,
+  getFlightFixes,
+  getPilotChoices,
+} from "@/lib/flights";
 import { getJourneyText, getPlace } from "@/lib/places";
 import { formatClock, formatDayShort } from "@/lib/time";
 
@@ -31,13 +37,14 @@ export default async function ConfirmFlight({ params }: PageProps<"/flight/[id]/
   // its own screen, and silently reopening it here would be a surprise.
   if (flight.status !== "draft") redirect("/");
 
-  const [aircraft, fixes, pilots, origin, dest, derivedJourney] = await Promise.all([
+  const [aircraft, fixes, pilots, origin, dest, derivedJourney, airborne] = await Promise.all([
     getAircraft(),
     getFlightFixes(flight.id),
     getPilotChoices(),
     flight.origin_place_id ? getPlace(flight.origin_place_id) : null,
     flight.dest_place_id ? getPlace(flight.dest_place_id) : null,
     getJourneyText(flight.origin_place_id, flight.dest_place_id),
+    getAirborne(flight.id),
   ]);
 
   return (
@@ -130,6 +137,7 @@ export default async function ConfirmFlight({ params }: PageProps<"/flight/[id]/
           journeyText={flight.journey_text ?? ""}
           derivedJourney={derivedJourney}
           canChangePilot={member.role === "admin"}
+          airborne={airborne}
         />
       </main>
     </>

@@ -138,6 +138,35 @@ export async function stopFlight(fix: Fix | null) {
 }
 
 /**
+ * Wheels up and Wheels down, from the running flight screen. Air time for the
+ * journey log; neither touches what the flight is billed.
+ *
+ * Both are idempotent. A second Wheels up while airborne hits
+ * `flight_airborne_one_open` and a second Wheels down finds nothing open, and
+ * in both cases the aeroplane is already where the pilot said it was.
+ */
+export async function wheelsUp(flightId: string) {
+  await requireMember();
+
+  const supabase = await createClient();
+  // up_at is left out on purpose: it defaults to the database's now().
+  const { error } = await supabase.from("flight_airborne").insert({ flight_id: flightId });
+  if (error && error.code !== UNIQUE_VIOLATION) throw error;
+
+  revalidatePath("/flight");
+}
+
+export async function wheelsDown(flightId: string) {
+  await requireMember();
+
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("flight_wheels_down", { p_flight_id: flightId });
+  if (error) throw error;
+
+  revalidatePath("/flight");
+}
+
+/**
  * Throws the flight away rather than recording a zero-length one.
  *
  * This is for the Start that should never have happened -- a pocket tap, the
@@ -220,6 +249,12 @@ export type ConfirmInput = {
    * nothing and only changes where saving lands.
    */
   boughtFuel: boolean;
+  /**
+   * Wheels up and down, ISO strings like the two times above. The whole list
+   * replaces what was tapped in flight, so a stretch removed on Confirm is
+   * removed here too.
+   */
+  airborne: { upAt: string; downAt: string }[];
 };
 
 /**
@@ -253,6 +288,29 @@ export async function saveFlight(
     return { error: "The end time has to be after the start time." };
   }
 
+  // Air time sits inside flight time by definition -- the aeroplane cannot
+  // take off before it started moving or land after it stopped -- so a
+  // stretch outside the timer is a typo, and the stretches cannot overlap.
+  const airborne: { up_at: string; down_at: string }[] = [];
+  const stretches = [...input.airborne]
+    .map(({ upAt, downAt }) => ({ up: new Date(upAt), down: new Date(downAt) }))
+    .sort((a, b) => a.up.valueOf() - b.up.valueOf());
+  for (const [index, { up, down }] of stretches.entries()) {
+    if (Number.isNaN(up.valueOf()) || Number.isNaN(down.valueOf())) {
+      return { error: "Those wheels up and down times could not be read." };
+    }
+    if (down <= up) {
+      return { error: "Each wheels down has to be after its wheels up." };
+    }
+    if (up < startAt || down > endAt) {
+      return { error: "Wheels up and down have to fall between the start and end times." };
+    }
+    if (index > 0 && up < stretches[index - 1].down) {
+      return { error: "Two of the airborne times overlap." };
+    }
+    airborne.push({ up_at: up.toISOString(), down_at: down.toISOString() });
+  }
+
   let actualTachHours: number | null = null;
   if (input.actualTachHours.trim() !== "") {
     actualTachHours = Number(input.actualTachHours);
@@ -262,6 +320,16 @@ export async function saveFlight(
   }
 
   const supabase = await createClient();
+
+  // Before the flight, not after: once the flight is confirmed this screen
+  // will not open again, so a failure here has to leave it a draft that can be
+  // saved a second time.
+  const { error: airborneError } = await supabase.rpc("flight_set_airborne", {
+    p_flight_id: input.flightId,
+    p_stretches: airborne,
+  });
+  if (airborneError) return { error: airborneError.message };
+
   const { data, error } = await supabase
     .from("flight")
     .update({

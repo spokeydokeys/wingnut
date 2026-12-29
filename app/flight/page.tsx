@@ -2,12 +2,13 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { cancelFlight } from "@/app/flight/actions";
+import { AirborneControl } from "@/components/airborne-control";
 import { Chip } from "@/components/chip";
 import { Elapsed } from "@/components/elapsed";
 import { FixCard } from "@/components/fix-card";
 import { TimerButton } from "@/components/timer-button";
 import { requireMember } from "@/lib/dal";
-import { getAircraft, getFlightFixes, getRunningFlight } from "@/lib/flights";
+import { getAircraft, getAirborne, getFlightFixes, getRunningFlight } from "@/lib/flights";
 
 export const dynamic = "force-dynamic";
 
@@ -31,8 +32,12 @@ export default async function FlightTimer() {
   // Nothing running means the flight was stopped, possibly on another device.
   if (!running) redirect("/");
 
-  const fixes = await getFlightFixes(running.id);
+  const [fixes, airborne] = await Promise.all([
+    getFlightFixes(running.id),
+    getAirborne(running.id),
+  ]);
   const isPilot = running.pilot_member_id === member.id;
+  const serverNow = new Date().toISOString();
 
   return (
     <>
@@ -62,9 +67,16 @@ export default async function FlightTimer() {
       <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pt-2 pb-4">
         <Elapsed
           startAt={running.start_at}
-          serverNow={new Date().toISOString()}
+          serverNow={serverNow}
           tachFactor={Number(running.tach_factor_used)}
           pilotName={isPilot ? "You" : "Another owner"}
+        />
+
+        <AirborneControl
+          flightId={running.id}
+          stretches={airborne}
+          serverNow={serverNow}
+          canTap={isPilot}
         />
 
         <div className="flex items-center gap-3 rounded-xl border border-line bg-surface px-3.5 py-2.5">
